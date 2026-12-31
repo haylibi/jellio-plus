@@ -78,7 +78,7 @@ internal sealed class GrowingFileStream : Stream
             if (DateTime.UtcNow > nudgeAt)
             {
                 nudgeAt = DateTime.UtcNow + StallBeforeNudge;
-                await _manager.NudgeAsync(_download, cancellationToken).ConfigureAwait(false);
+                await _manager.NudgeAsync(_download, _position, cancellationToken).ConfigureAwait(false);
             }
 
             await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);

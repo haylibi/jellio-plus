@@ -136,10 +136,16 @@ public sealed class ArrStreamManager
         _queued.TryRemove(string.Create(CultureInfo.InvariantCulture, $"{(sonarr ? "tv" : "movie")}:{imdbId}:{season}:{episode}"), out _);
 
     /// <summary>Restarts a torrent whose needed piece is not arriving, at most once a minute per torrent.</summary>
-    internal async Task NudgeAsync(ActiveDownload d, CancellationToken ct)
+    internal async Task NudgeAsync(ActiveDownload d, long position, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
         if (_nudged.TryGetValue(d.Hash, out var last) && now - last < NudgeInterval)
+        {
+            return;
+        }
+
+        var piece = (d.FileOffset + position) / d.PieceSize;
+        if (_pieces.TryGetValue(d.Hash, out var cached) && piece < cached.States.Length && cached.States[piece] != 0)
         {
             return;
         }
@@ -266,6 +272,7 @@ public sealed class ArrStreamManager
         var video = PickVideoFile(files, sonarr ? season : null, sonarr ? episode : null)
             ?? throw new InvalidOperationException($"No video file in torrent {hash}");
         await qbit.PrepareForStreamingAsync(hash, video.Index, files, grabbedByUs, ct).ConfigureAwait(false);
+        _nudged[hash.ToLowerInvariant()] = DateTime.UtcNow;
         var torrent = await qbit.GetTorrentAsync(hash, ct).ConfigureAwait(false);
         var savePath = torrent?["save_path"]?.GetValue<string>() ?? throw new InvalidOperationException($"qBittorrent has no torrent {hash}");
         var pieceSize = await qbit.GetPieceSizeAsync(hash, ct).ConfigureAwait(false);
