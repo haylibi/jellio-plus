@@ -92,14 +92,39 @@ public sealed class ArrStreamManager
     }
 
     /// <summary>Starts (or reuses) the download for a movie or episode and waits until its file is known.</summary>
-    internal Task<ActiveDownload> GetOrStartAsync(bool sonarr, string imdbId, int season, int episode, int profileId)
+    internal async Task<ActiveDownload> GetOrStartAsync(bool sonarr, string imdbId, int season, int episode, int profileId)
     {
         var key = string.Create(CultureInfo.InvariantCulture, $"{(sonarr ? "tv" : "movie")}:{imdbId}:{season}:{episode}:{profileId}");
-        var lazy = _downloads.GetOrAdd(key, _ => new Lazy<Task<ActiveDownload>>(() => StartAsync(sonarr, imdbId, season, episode, profileId)));
-        var task = lazy.Value;
-        _ = task.ContinueWith(t => _downloads.TryRemove(key, out _), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
-        return task;
+        for (var attempt = 0; ; attempt++)
+        {
+            var lazy = _downloads.GetOrAdd(key, _ => new Lazy<Task<ActiveDownload>>(() => StartAsync(sonarr, imdbId, season, episode, profileId)));
+            var task = lazy.Value;
+            var reused = task.IsCompletedSuccessfully;
+            ActiveDownload download;
+            try
+            {
+                download = await task.ConfigureAwait(false);
+            }
+            catch
+            {
+                _downloads.TryRemove(new KeyValuePair<string, Lazy<Task<ActiveDownload>>>(key, lazy));
+                throw;
+            }
+
+            if (!reused || attempt > 0 || await GetQbit().GetTorrentAsync(download.Hash, CancellationToken.None).ConfigureAwait(false) != null)
+            {
+                return download;
+            }
+
+            LogBuffer.AddLog($"[Arr] Torrent {download.Hash} for {download.Title} is gone, looking it up again", LogLevel.Info);
+            _downloads.TryRemove(new KeyValuePair<string, Lazy<Task<ActiveDownload>>>(key, lazy));
+            _pieces.TryRemove(download.Hash, out _);
+            ForgetQueued(sonarr, imdbId, season, episode);
+        }
     }
+
+    private void ForgetQueued(bool sonarr, string imdbId, int season, int episode) =>
+        _queued.TryRemove(string.Create(CultureInfo.InvariantCulture, $"{(sonarr ? "tv" : "movie")}:{imdbId}:{season}:{episode}"), out _);
 
     /// <summary>Returns how many bytes starting at <paramref name="position"/> are already downloaded.</summary>
     internal async Task<long> GetAvailableBytesAsync(ActiveDownload d, long position, CancellationToken ct)
