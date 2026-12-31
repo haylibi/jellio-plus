@@ -8,6 +8,14 @@
         "category": "General",
         "versions": [
             {
+                "version": "1.7.6.0",
+                "changelog": "Fix: the stall check restarted torrents while the needed piece was already downloading, throwing away progress. It now waits 60s after setup and only restarts when the needed piece has not started at all.",
+                "targetAbi": "12.0.0.0",
+                "sourceUrl": "https://github.com/haylibi/jellio-plus/releases/download/v1.7.6/jellio_1.7.6.0.zip",
+                "checksum": "546f813509c69ecd7b02b42f0cecb0d4",
+                "timestamp": "2026-12-31T14:47:30Z"
+            },
+            {
                 "version": "1.7.5.0",
                 "changelog": "Fix: when a torrent was removed and Radarr/Sonarr re-added the same release (same hash), Jellio reused its old setup and never turned on sequential + first/last piece priority. It now re-runs the setup when those are off on an unfinished torrent.",
                 "targetAbi": "12.0.0.0",
