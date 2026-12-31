@@ -40,6 +40,12 @@ internal sealed record ArrRelease(
     bool FullSeason,
     IReadOnlyList<string> Rejections);
 
+/// <summary>A torrent download in the Radarr/Sonarr queue.</summary>
+/// <param name="Hash">Torrent hash.</param>
+/// <param name="Title">Release title.</param>
+/// <param name="Percent">Downloaded percentage.</param>
+internal sealed record QueuedDownload(string Hash, string Title, int Percent);
+
 /// <summary>Minimal Radarr / Sonarr v3 API client.</summary>
 internal sealed class ArrClient
 {
@@ -180,15 +186,47 @@ internal sealed class ArrClient
         SendAsync(HttpMethod.Post, "release", new JsonObject { ["guid"] = release.Guid, ["indexerId"] = release.IndexerId }, ct);
 
     /// <summary>Returns the download id (torrent hash) of a queued download for the movie or episode, if any.</summary>
-    public async Task<string?> FindQueuedDownloadAsync(int id, CancellationToken ct)
+    public async Task<string?> FindQueuedDownloadAsync(int id, CancellationToken ct) =>
+        (await FindQueuedAsync(id, ct).ConfigureAwait(false))?.Hash;
+
+    /// <summary>Returns the queued torrent download for the movie or episode, if any.</summary>
+    public async Task<QueuedDownload?> FindQueuedAsync(int id, CancellationToken ct)
     {
         var page = await GetAsync("queue?pageSize=500&includeUnknownMovieItems=false&includeUnknownSeriesItems=false", ct).ConfigureAwait(false) as JsonObject;
         var key = IsSonarr ? "episodeId" : "movieId";
         return (page?["records"] as JsonArray ?? [])
             .OfType<JsonObject>()
-            .Where(r => r[key]?.GetValue<int>() == id && r["protocol"]?.GetValue<string>() == "torrent")
-            .Select(r => r["downloadId"]?.GetValue<string>())
-            .FirstOrDefault(h => !string.IsNullOrEmpty(h));
+            .Where(r => r[key]?.GetValue<int>() == id && r["protocol"]?.GetValue<string>() == "torrent" && !string.IsNullOrEmpty(r["downloadId"]?.GetValue<string>()))
+            .Select(r =>
+            {
+                var size = r["size"]?.GetValue<double>() ?? 0;
+                var left = r["sizeleft"]?.GetValue<double>() ?? size;
+                var pct = size > 0 ? (int)Math.Round((size - left) * 100 / size) : 0;
+                return new QueuedDownload(r["downloadId"]!.GetValue<string>(), r["title"]?.GetValue<string>() ?? string.Empty, pct);
+            })
+            .FirstOrDefault();
+    }
+
+    /// <summary>Returns the Radarr movie id for an IMDb id without adding anything.</summary>
+    public async Task<int?> FindMovieIdAsync(string imdbId, CancellationToken ct)
+    {
+        var existing = await GetAsync($"movie?imdbId={imdbId}", ct).ConfigureAwait(false) as JsonArray;
+        return (existing?.FirstOrDefault() as JsonObject)?["id"]?.GetValue<int>();
+    }
+
+    /// <summary>Returns the Sonarr episode id for an IMDb series id and episode without adding anything.</summary>
+    public async Task<int?> FindEpisodeIdAsync(string imdbId, int season, int episode, CancellationToken ct)
+    {
+        var all = await GetAsync("series", ct).ConfigureAwait(false) as JsonArray ?? [];
+        var series = all.OfType<JsonObject>().FirstOrDefault(s => string.Equals(s["imdbId"]?.GetValue<string>(), imdbId, StringComparison.OrdinalIgnoreCase));
+        if (series == null)
+        {
+            return null;
+        }
+
+        var episodes = await GetAsync($"episode?seriesId={series["id"]!.GetValue<int>()}", ct).ConfigureAwait(false) as JsonArray ?? [];
+        return (episodes.OfType<JsonObject>().FirstOrDefault(e =>
+            e["seasonNumber"]?.GetValue<int>() == season && e["episodeNumber"]?.GetValue<int>() == episode))?["id"]?.GetValue<int>();
     }
 
     private async Task<string> PickRootFolderAsync(string kind, CancellationToken ct)

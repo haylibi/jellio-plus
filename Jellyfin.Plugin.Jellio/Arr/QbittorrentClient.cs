@@ -72,8 +72,11 @@ internal sealed class QbittorrentClient
         return arr.Select(x => (byte)(x?.GetValue<int>() ?? 0)).ToArray();
     }
 
-    /// <summary>Turns on sequential download and first/last piece priority, and skips every file but one.</summary>
-    public async Task PrepareForStreamingAsync(string hash, int keepFileIndex, IReadOnlyList<TorrentFile> files, CancellationToken ct)
+    /// <summary>
+    /// Turns on sequential download and first/last piece priority. Other files are skipped when
+    /// <paramref name="skipOthers"/> is set, otherwise the streamed file just gets maximum priority.
+    /// </summary>
+    public async Task PrepareForStreamingAsync(string hash, int keepFileIndex, IReadOnlyList<TorrentFile> files, bool skipOthers, CancellationToken ct)
     {
         var t = await GetTorrentAsync(hash, ct).ConfigureAwait(false);
         var h = hash.ToLowerInvariant();
@@ -85,6 +88,12 @@ internal sealed class QbittorrentClient
         if (t?["f_l_piece_prio"]?.GetValue<bool>() != true)
         {
             await PostAsync("torrents/toggleFirstLastPiecePrio", new() { ["hashes"] = h }, ct).ConfigureAwait(false);
+        }
+
+        if (!skipOthers)
+        {
+            await PostAsync("torrents/filePrio", new() { ["hash"] = h, ["id"] = keepFileIndex.ToString(System.Globalization.CultureInfo.InvariantCulture), ["priority"] = "7" }, ct).ConfigureAwait(false);
+            return;
         }
 
         var skip = files.Where(f => f.Index != keepFileIndex).Select(f => f.Index.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();

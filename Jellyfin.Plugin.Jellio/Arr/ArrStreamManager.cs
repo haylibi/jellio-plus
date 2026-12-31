@@ -31,7 +31,13 @@ public sealed class ArrStreamManager
     private static readonly TimeSpan ProfileCacheTtl = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan PieceCacheTtl = TimeSpan.FromSeconds(1);
 
+    /// <summary>Profile id used in stream URLs that only stream an existing download.</summary>
+    internal const int QueueOnlyProfileId = 0;
+
+    private static readonly TimeSpan QueueCacheTtl = TimeSpan.FromSeconds(15);
+
     private readonly ConcurrentDictionary<string, Lazy<Task<ActiveDownload>>> _downloads = new();
+    private readonly ConcurrentDictionary<string, (DateTime At, QueuedDownload? Download)> _queued = new();
     private readonly ConcurrentDictionary<string, (DateTime At, byte[] States)> _pieces = new();
     private readonly ConcurrentDictionary<bool, (DateTime At, IReadOnlyList<ArrProfile> Profiles)> _profiles = new();
     private QbittorrentClient? _qbit;
@@ -65,6 +71,24 @@ public sealed class ArrStreamManager
         return wanted.Count == 0
             ? cached.Profiles
             : cached.Profiles.Where(p => wanted.Contains(p.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+    }
+
+    /// <summary>Returns the download already in the Radarr/Sonarr queue for a title (e.g. from a Jellyseerr request), if any.</summary>
+    internal async Task<QueuedDownload?> FindExistingDownloadAsync(bool sonarr, string imdbId, int season, int episode, CancellationToken ct)
+    {
+        var key = string.Create(CultureInfo.InvariantCulture, $"{(sonarr ? "tv" : "movie")}:{imdbId}:{season}:{episode}");
+        if (_queued.TryGetValue(key, out var cached) && DateTime.UtcNow - cached.At < QueueCacheTtl)
+        {
+            return cached.Download;
+        }
+
+        var arr = CreateArr(sonarr);
+        var id = sonarr
+            ? await arr.FindEpisodeIdAsync(imdbId, season, episode, ct).ConfigureAwait(false)
+            : await arr.FindMovieIdAsync(imdbId, ct).ConfigureAwait(false);
+        var found = id == null ? null : await arr.FindQueuedAsync(id.Value, ct).ConfigureAwait(false);
+        _queued[key] = (DateTime.UtcNow, found);
+        return found;
     }
 
     /// <summary>Starts (or reuses) the download for a movie or episode and waits until its file is known.</summary>
@@ -120,12 +144,29 @@ public sealed class ArrStreamManager
         var arr = CreateArr(sonarr);
         var label = sonarr ? string.Create(CultureInfo.InvariantCulture, $"{imdbId} S{season:00}E{episode:00}") : imdbId;
 
-        var targetId = sonarr
-            ? await arr.EnsureEpisodeAsync(imdbId, season, episode, profileId, ct).ConfigureAwait(false)
-            : await arr.EnsureMovieAsync(imdbId, profileId, ct).ConfigureAwait(false);
+        int targetId;
+        if (profileId == QueueOnlyProfileId)
+        {
+            targetId = (sonarr
+                ? await arr.FindEpisodeIdAsync(imdbId, season, episode, ct).ConfigureAwait(false)
+                : await arr.FindMovieIdAsync(imdbId, ct).ConfigureAwait(false))
+                ?? throw new InvalidOperationException($"{arr.Name} does not have {label}");
+        }
+        else
+        {
+            targetId = sonarr
+                ? await arr.EnsureEpisodeAsync(imdbId, season, episode, profileId, ct).ConfigureAwait(false)
+                : await arr.EnsureMovieAsync(imdbId, profileId, ct).ConfigureAwait(false);
+        }
 
         var hash = await arr.FindQueuedDownloadAsync(targetId, ct).ConfigureAwait(false);
         var title = label;
+        var grabbedByUs = false;
+        if (hash == null && profileId == QueueOnlyProfileId)
+        {
+            throw new InvalidOperationException($"{label} is no longer downloading in {arr.Name}");
+        }
+
         if (hash == null)
         {
             var profile = (await arr.GetProfilesAsync(ct).ConfigureAwait(false)).FirstOrDefault(p => p.Id == profileId)
@@ -143,6 +184,7 @@ public sealed class ArrStreamManager
             LogBuffer.AddLog($"[Arr] Grabbing {best.Title} ({best.QualityName}, {best.Size / 1048576} MB, {best.Seeders} seeders)", LogLevel.Info);
             await arr.GrabAsync(best, ct).ConfigureAwait(false);
             title = best.Title;
+            grabbedByUs = true;
             for (var i = 0; i < 60 && hash == null; i++)
             {
                 await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
@@ -168,7 +210,7 @@ public sealed class ArrStreamManager
 
         var video = PickVideoFile(files, sonarr ? season : null, sonarr ? episode : null)
             ?? throw new InvalidOperationException($"No video file in torrent {hash}");
-        await qbit.PrepareForStreamingAsync(hash, video.Index, files, ct).ConfigureAwait(false);
+        await qbit.PrepareForStreamingAsync(hash, video.Index, files, grabbedByUs, ct).ConfigureAwait(false);
         var torrent = await qbit.GetTorrentAsync(hash, ct).ConfigureAwait(false);
         var savePath = torrent?["save_path"]?.GetValue<string>() ?? throw new InvalidOperationException($"qBittorrent has no torrent {hash}");
         var pieceSize = await qbit.GetPieceSizeAsync(hash, ct).ConfigureAwait(false);

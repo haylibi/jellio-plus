@@ -519,8 +519,24 @@ public class AddonController : ControllerBase
         {
             try
             {
-                var profiles = await _arrStreams.GetOfferedProfilesAsync(series, HttpContext.RequestAborted).ConfigureAwait(false);
                 var arrName = series ? "Sonarr" : "Radarr";
+                var existing = await _arrStreams.FindExistingDownloadAsync(series, $"tt{imdbId}", season, episode, HttpContext.RequestAborted).ConfigureAwait(false);
+                if (existing != null)
+                {
+                    var queuePath = series
+                        ? string.Create(CultureInfo.InvariantCulture, $"series/tt{imdbId}/{season}/{episode}/{ArrStreamManager.QueueOnlyProfileId}")
+                        : string.Create(CultureInfo.InvariantCulture, $"movie/tt{imdbId}/{ArrStreamManager.QueueOnlyProfileId}");
+                    streams.Add(new StreamDto
+                    {
+                        Url = $"{baseUrl}/jellio/{configSegment}/arr/{queuePath}/video.mkv",
+                        Name = $"{arrName}\n▶ Downloading {existing.Percent}%",
+                        Description = $"{existing.Title}\nAlready downloading ({existing.Percent}%) · stream while it downloads",
+                        BehaviorHints = new StreamBehaviorHints { NotWebReady = true },
+                    });
+                    return streams;
+                }
+
+                var profiles = await _arrStreams.GetOfferedProfilesAsync(series, HttpContext.RequestAborted).ConfigureAwait(false);
                 foreach (var profile in profiles)
                 {
                     var path = series
