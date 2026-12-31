@@ -30,6 +30,7 @@ public sealed class ArrStreamManager
     private static readonly string[] VideoExtensions = [".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".webm", ".mov"];
     private static readonly TimeSpan ProfileCacheTtl = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan PieceCacheTtl = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan NudgeInterval = TimeSpan.FromSeconds(60);
 
     /// <summary>Profile id used in stream URLs that only stream an existing download.</summary>
     internal const int QueueOnlyProfileId = 0;
@@ -39,6 +40,7 @@ public sealed class ArrStreamManager
     private readonly ConcurrentDictionary<string, Lazy<Task<ActiveDownload>>> _downloads = new();
     private readonly ConcurrentDictionary<string, (DateTime At, QueuedDownload? Download)> _queued = new();
     private readonly ConcurrentDictionary<string, (DateTime At, byte[] States)> _pieces = new();
+    private readonly ConcurrentDictionary<string, DateTime> _nudged = new();
     private readonly ConcurrentDictionary<bool, (DateTime At, IReadOnlyList<ArrProfile> Profiles)> _profiles = new();
     private QbittorrentClient? _qbit;
     private string? _qbitKey;
@@ -125,6 +127,27 @@ public sealed class ArrStreamManager
 
     private void ForgetQueued(bool sonarr, string imdbId, int season, int episode) =>
         _queued.TryRemove(string.Create(CultureInfo.InvariantCulture, $"{(sonarr ? "tv" : "movie")}:{imdbId}:{season}:{episode}"), out _);
+
+    /// <summary>Restarts a torrent whose needed piece is not arriving, at most once a minute per torrent.</summary>
+    internal async Task NudgeAsync(ActiveDownload d, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        if (_nudged.TryGetValue(d.Hash, out var last) && now - last < NudgeInterval)
+        {
+            return;
+        }
+
+        _nudged[d.Hash] = now;
+        LogBuffer.AddLog($"[Arr] {d.Title}: needed piece is stalled, restarting the torrent", LogLevel.Info);
+        try
+        {
+            await GetQbit().RestartAsync(d.Hash, ct).ConfigureAwait(false);
+        }
+        catch (System.Net.Http.HttpRequestException ex)
+        {
+            LogBuffer.AddLog($"[Arr] Could not restart {d.Title}: {ex.Message}", LogLevel.Warning);
+        }
+    }
 
     /// <summary>Returns how many bytes starting at <paramref name="position"/> are already downloaded.</summary>
     internal async Task<long> GetAvailableBytesAsync(ActiveDownload d, long position, CancellationToken ct)

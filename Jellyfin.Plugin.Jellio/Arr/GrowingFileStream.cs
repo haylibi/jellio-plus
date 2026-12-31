@@ -13,6 +13,7 @@ internal sealed class GrowingFileStream : Stream
 {
     private static readonly TimeSpan MaxWait = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(750);
+    private static readonly TimeSpan StallBeforeNudge = TimeSpan.FromSeconds(20);
 
     private readonly ArrStreamManager _manager;
     private readonly ActiveDownload _download;
@@ -63,13 +64,21 @@ internal sealed class GrowingFileStream : Stream
             return 0;
         }
 
-        var deadline = DateTime.UtcNow + MaxWait;
+        var started = DateTime.UtcNow;
+        var deadline = started + MaxWait;
+        var nudgeAt = started + StallBeforeNudge;
         long available;
         while ((available = await _manager.GetAvailableBytesAsync(_download, _position, cancellationToken).ConfigureAwait(false)) <= 0 || !File.Exists(_download.Path))
         {
             if (DateTime.UtcNow > deadline)
             {
                 throw new IOException($"Timed out waiting for {_download.Title} to download past {_position}");
+            }
+
+            if (DateTime.UtcNow > nudgeAt)
+            {
+                nudgeAt = DateTime.UtcNow + StallBeforeNudge;
+                await _manager.NudgeAsync(_download, cancellationToken).ConfigureAwait(false);
             }
 
             await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);

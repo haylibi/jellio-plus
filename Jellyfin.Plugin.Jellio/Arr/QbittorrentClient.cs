@@ -80,19 +80,27 @@ internal sealed class QbittorrentClient
     {
         var t = await GetTorrentAsync(hash, ct).ConfigureAwait(false);
         var h = hash.ToLowerInvariant();
+        var changed = false;
         if (t?["seq_dl"]?.GetValue<bool>() != true)
         {
             await PostAsync("torrents/toggleSequentialDownload", new() { ["hashes"] = h }, ct).ConfigureAwait(false);
+            changed = true;
         }
 
         if (t?["f_l_piece_prio"]?.GetValue<bool>() != true)
         {
             await PostAsync("torrents/toggleFirstLastPiecePrio", new() { ["hashes"] = h }, ct).ConfigureAwait(false);
+            changed = true;
         }
 
         if (!skipOthers)
         {
             await PostAsync("torrents/filePrio", new() { ["hash"] = h, ["id"] = keepFileIndex.ToString(System.Globalization.CultureInfo.InvariantCulture), ["priority"] = "7" }, ct).ConfigureAwait(false);
+            if (changed && (t?["progress"]?.GetValue<double>() ?? 0) > 0)
+            {
+                await RestartAsync(h, ct).ConfigureAwait(false);
+            }
+
             return;
         }
 
@@ -100,6 +108,27 @@ internal sealed class QbittorrentClient
         if (skip.Count > 0)
         {
             await PostAsync("torrents/filePrio", new() { ["hash"] = h, ["id"] = string.Join('|', skip), ["priority"] = "0" }, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Stops and starts a torrent so piece requests already handed to slow peers are dropped and
+    /// re-issued in the current (sequential) order.
+    /// </summary>
+    public async Task RestartAsync(string hash, CancellationToken ct)
+    {
+        var h = hash.ToLowerInvariant();
+        try
+        {
+            await PostAsync("torrents/stop", new() { ["hashes"] = h }, ct).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+            await PostAsync("torrents/start", new() { ["hashes"] = h }, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.NotFound)
+        {
+            await PostAsync("torrents/pause", new() { ["hashes"] = h }, ct).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+            await PostAsync("torrents/resume", new() { ["hashes"] = h }, ct).ConfigureAwait(false);
         }
     }
 
