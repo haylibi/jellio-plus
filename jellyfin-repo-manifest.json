@@ -8,6 +8,14 @@
         "category": "General",
         "versions": [
             {
+                "version": "1.7.4.0",
+                "changelog": "Fix: streaming a torrent that was already downloading (e.g. a Jellyseerr request) could hang because early pieces were stuck on slow peers. Jellio now restarts the torrent after switching it to sequential, and again (at most once a minute) if the needed piece stalls for 20s.",
+                "targetAbi": "12.0.0.0",
+                "sourceUrl": "https://github.com/haylibi/jellio-plus/releases/download/v1.7.4/jellio_1.7.4.0.zip",
+                "checksum": "72330271ae72a70ed499fd0d56848ea9",
+                "timestamp": "2026-12-31T14:05:00Z"
+            },
+            {
                 "version": "1.7.3.0",
                 "changelog": "Fix: if the torrent behind a stream is removed and Radarr/Sonarr grabs a new one, Jellio now picks up the new torrent instead of failing with qBittorrent 404s.",
                 "targetAbi": "12.0.0.0",
