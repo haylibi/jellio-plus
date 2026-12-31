@@ -113,12 +113,19 @@ public sealed class ArrStreamManager
                 throw;
             }
 
-            if (!reused || attempt > 0 || await GetQbit().GetTorrentAsync(download.Hash, CancellationToken.None).ConfigureAwait(false) != null)
+            if (!reused || attempt > 0)
             {
                 return download;
             }
 
-            LogBuffer.AddLog($"[Arr] Torrent {download.Hash} for {download.Title} is gone, looking it up again", LogLevel.Info);
+            var torrent = await GetQbit().GetTorrentAsync(download.Hash, CancellationToken.None).ConfigureAwait(false);
+            if (torrent != null && ((torrent["progress"]?.GetValue<double>() ?? 0) >= 1
+                || (torrent["seq_dl"]?.GetValue<bool>() == true && torrent["f_l_piece_prio"]?.GetValue<bool>() == true)))
+            {
+                return download;
+            }
+
+            LogBuffer.AddLog($"[Arr] Torrent {download.Hash} for {download.Title} was removed or re-added, setting it up again", LogLevel.Info);
             _downloads.TryRemove(new KeyValuePair<string, Lazy<Task<ActiveDownload>>>(key, lazy));
             _pieces.TryRemove(download.Hash, out _);
             ForgetQueued(sonarr, imdbId, season, episode);
