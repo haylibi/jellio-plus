@@ -2,11 +2,19 @@
     {
         "guid": "e874be83-fe36-4568-abac-f5ce0574b409",
         "name": "Jellio",
-        "description": "This plugin provides integration between Jellyfin and the Jellio service.\nCommunity-maintained fork with Jellyfin 10.11.x support.\n",
+        "description": "This plugin provides integration between Jellyfin and the Jellio service.\nCommunity-maintained fork with Jellyfin 12.x support.\n",
         "overview": "Integrates Jellio features with Jellyfin.",
         "owner": "InfiniteAvenger",
         "category": "General",
         "versions": [
+            {
+                "version": "1.5.0.0",
+                "changelog": "Build against Jellyfin 12 (net10.0, targetAbi 12.0.0.0).\n\nJellyfin 12 changed the signature of IDtoService.GetBaseItemDtos, so the 10.11 build threw MissingMethodException whenever Stremio asked for a stream of an item in the library. Only the \"Request via Jellyseerr\" entry showed up.\n\nTested on Jellyfin 12.4.0: manifest, catalogs, meta, movie and episode streams, Jellyseerr fallback, and playback. For Jellyfin 10.11 use v1.4.0.",
+                "targetAbi": "12.0.0.0",
+                "sourceUrl": "https://github.com/haylibi/jellio-plus/releases/download/v1.5.0/jellio_1.5.0.0.zip",
+                "checksum": "7c2f3b537f976a1b4e386d02466a4258",
+                "timestamp": "2026-12-31T09:10:06Z"
+            },
             {
                 "version": "1.4.0.0",
                 "changelog": "Fixes\r\n\r\n    Fixed streaming authentication for Jellyfin 10.11.5 (added api_key parameter to stream URLs)\r\n    Fixed 401 errors on server-info endpoint (improved token validation)\r\n    Fixed audio playback for DTS-HD MA 5.1 files (added audio transcoding parameters)\r\n    Fixed missing authToken parameter in GetStreamImdbTv method\r\n\r\nNew Features\r\n\r\n    Added logs viewer on settings page with real-time monitoring, auto-refresh, and color-coded log levels\r\n    Added settings persistence \u2014 library selections and all form inputs are saved to Jellyfin server and restored on page load\r\n\r\nImprovements\r\n\r\n    Improved device token lookup to support both device and session tokens\r\n    Enhanced logging throughout the codebase for better debugging\r\n\r\nAll changes maintain backward compatibility with existing configurations.",
