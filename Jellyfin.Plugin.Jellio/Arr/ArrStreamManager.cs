@@ -1,0 +1,233 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.Jellio.Configuration;
+using Jellyfin.Plugin.Jellio.Helpers;
+
+namespace Jellyfin.Plugin.Jellio.Arr;
+
+/// <summary>A download being streamed while it is still downloading.</summary>
+/// <param name="Hash">Torrent hash.</param>
+/// <param name="Path">Path of the video file as Jellyfin sees it.</param>
+/// <param name="Size">File size in bytes.</param>
+/// <param name="FileOffset">Byte offset of the file within the torrent.</param>
+/// <param name="PieceSize">Torrent piece size in bytes.</param>
+/// <param name="Title">Release title.</param>
+internal sealed record ActiveDownload(string Hash, string Path, long Size, long FileOffset, long PieceSize, string Title);
+
+/// <summary>
+/// Grabs a release through Radarr or Sonarr for a quality profile, switches the torrent to
+/// sequential download in qBittorrent and exposes the growing file for streaming.
+/// </summary>
+public sealed class ArrStreamManager
+{
+    private static readonly string[] VideoExtensions = [".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".webm", ".mov"];
+    private static readonly TimeSpan ProfileCacheTtl = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan PieceCacheTtl = TimeSpan.FromSeconds(1);
+
+    private readonly ConcurrentDictionary<string, Lazy<Task<ActiveDownload>>> _downloads = new();
+    private readonly ConcurrentDictionary<string, (DateTime At, byte[] States)> _pieces = new();
+    private readonly ConcurrentDictionary<bool, (DateTime At, IReadOnlyList<ArrProfile> Profiles)> _profiles = new();
+    private QbittorrentClient? _qbit;
+    private string? _qbitKey;
+
+    internal static PluginConfiguration? Config => Plugin.Instance?.Configuration;
+
+    internal static bool IsEnabled(bool sonarr)
+    {
+        var c = Config;
+        if (c == null || !c.ArrStreamingEnabled || string.IsNullOrWhiteSpace(c.QbittorrentUrl))
+        {
+            return false;
+        }
+
+        return sonarr
+            ? !string.IsNullOrWhiteSpace(c.SonarrUrl) && !string.IsNullOrWhiteSpace(c.SonarrApiKey)
+            : !string.IsNullOrWhiteSpace(c.RadarrUrl) && !string.IsNullOrWhiteSpace(c.RadarrApiKey);
+    }
+
+    /// <summary>Returns the profiles to offer as streams, cached for a few minutes.</summary>
+    internal async Task<IReadOnlyList<ArrProfile>> GetOfferedProfilesAsync(bool sonarr, CancellationToken ct)
+    {
+        if (!_profiles.TryGetValue(sonarr, out var cached) || DateTime.UtcNow - cached.At > ProfileCacheTtl)
+        {
+            cached = (DateTime.UtcNow, await CreateArr(sonarr).GetProfilesAsync(ct).ConfigureAwait(false));
+            _profiles[sonarr] = cached;
+        }
+
+        var wanted = Config?.ArrProfiles ?? [];
+        return wanted.Count == 0
+            ? cached.Profiles
+            : cached.Profiles.Where(p => wanted.Contains(p.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+    }
+
+    /// <summary>Starts (or reuses) the download for a movie or episode and waits until its file is known.</summary>
+    internal Task<ActiveDownload> GetOrStartAsync(bool sonarr, string imdbId, int season, int episode, int profileId)
+    {
+        var key = string.Create(CultureInfo.InvariantCulture, $"{(sonarr ? "tv" : "movie")}:{imdbId}:{season}:{episode}:{profileId}");
+        var lazy = _downloads.GetOrAdd(key, _ => new Lazy<Task<ActiveDownload>>(() => StartAsync(sonarr, imdbId, season, episode, profileId)));
+        var task = lazy.Value;
+        _ = task.ContinueWith(t => _downloads.TryRemove(key, out _), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        return task;
+    }
+
+    /// <summary>Returns how many bytes starting at <paramref name="position"/> are already downloaded.</summary>
+    internal async Task<long> GetAvailableBytesAsync(ActiveDownload d, long position, CancellationToken ct)
+    {
+        if (!_pieces.TryGetValue(d.Hash, out var cached) || DateTime.UtcNow - cached.At > PieceCacheTtl)
+        {
+            byte[] states;
+            try
+            {
+                states = await GetQbit().GetPieceStatesAsync(d.Hash, ct).ConfigureAwait(false);
+            }
+            catch (System.Net.Http.HttpRequestException) when (File.Exists(d.Path) && new FileInfo(d.Path).Length == d.Size)
+            {
+                return d.Size - position;
+            }
+
+            cached = (DateTime.UtcNow, states);
+            _pieces[d.Hash] = cached;
+        }
+
+        var pieceStates = cached.States;
+        var first = (d.FileOffset + position) / d.PieceSize;
+        var piece = first;
+        while (piece < pieceStates.Length && pieceStates[piece] == 2)
+        {
+            piece++;
+        }
+
+        if (piece == first)
+        {
+            return 0;
+        }
+
+        var availableEnd = (piece * d.PieceSize) - d.FileOffset;
+        return Math.Min(availableEnd, d.Size) - position;
+    }
+
+    private async Task<ActiveDownload> StartAsync(bool sonarr, string imdbId, int season, int episode, int profileId)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        var ct = cts.Token;
+        var arr = CreateArr(sonarr);
+        var label = sonarr ? string.Create(CultureInfo.InvariantCulture, $"{imdbId} S{season:00}E{episode:00}") : imdbId;
+
+        var targetId = sonarr
+            ? await arr.EnsureEpisodeAsync(imdbId, season, episode, profileId, ct).ConfigureAwait(false)
+            : await arr.EnsureMovieAsync(imdbId, profileId, ct).ConfigureAwait(false);
+
+        var hash = await arr.FindQueuedDownloadAsync(targetId, ct).ConfigureAwait(false);
+        var title = label;
+        if (hash == null)
+        {
+            var profile = (await arr.GetProfilesAsync(ct).ConfigureAwait(false)).FirstOrDefault(p => p.Id == profileId)
+                ?? throw new InvalidOperationException($"{arr.Name} profile {profileId} not found");
+            LogBuffer.AddLog($"[Arr] Searching {arr.Name} for {label} ({profile.Name})", LogLevel.Info);
+            var releases = await arr.SearchAsync(targetId, ct).ConfigureAwait(false);
+            var best = releases
+                .Where(r => r.Seeders > 0 && profile.QualityRank.ContainsKey(r.QualityId) && !r.FullSeason)
+                .Where(r => !r.Rejections.Any(x => x.Contains("blocklist", StringComparison.OrdinalIgnoreCase)))
+                .OrderByDescending(r => profile.QualityRank[r.QualityId])
+                .ThenByDescending(r => r.CustomFormatScore)
+                .ThenByDescending(r => r.Seeders)
+                .FirstOrDefault()
+                ?? throw new InvalidOperationException($"No seeded {profile.Name} release for {label} ({releases.Count} found)");
+            LogBuffer.AddLog($"[Arr] Grabbing {best.Title} ({best.QualityName}, {best.Size / 1048576} MB, {best.Seeders} seeders)", LogLevel.Info);
+            await arr.GrabAsync(best, ct).ConfigureAwait(false);
+            title = best.Title;
+            for (var i = 0; i < 60 && hash == null; i++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+                hash = await arr.FindQueuedDownloadAsync(targetId, ct).ConfigureAwait(false);
+            }
+
+            if (hash == null)
+            {
+                throw new InvalidOperationException($"{arr.Name} grabbed {best.Title} but it never showed up in the queue");
+            }
+        }
+
+        var qbit = GetQbit();
+        IReadOnlyList<TorrentFile> files = [];
+        for (var i = 0; i < 90 && files.Count == 0; i++)
+        {
+            files = await qbit.GetFilesAsync(hash, ct).ConfigureAwait(false);
+            if (files.Count == 0)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            }
+        }
+
+        var video = PickVideoFile(files, sonarr ? season : null, sonarr ? episode : null)
+            ?? throw new InvalidOperationException($"No video file in torrent {hash}");
+        await qbit.PrepareForStreamingAsync(hash, video.Index, files, ct).ConfigureAwait(false);
+        var torrent = await qbit.GetTorrentAsync(hash, ct).ConfigureAwait(false);
+        var savePath = torrent?["save_path"]?.GetValue<string>() ?? throw new InvalidOperationException($"qBittorrent has no torrent {hash}");
+        var pieceSize = await qbit.GetPieceSizeAsync(hash, ct).ConfigureAwait(false);
+        if (pieceSize <= 0)
+        {
+            throw new InvalidOperationException($"Unknown piece size for {hash}");
+        }
+
+        var path = MapPath(Path.Combine(savePath, video.Name));
+        LogBuffer.AddLog($"[Arr] Streaming {Path.GetFileName(path)} while downloading ({video.Size / 1048576} MB)", LogLevel.Info);
+        return new ActiveDownload(hash.ToLowerInvariant(), path, video.Size, video.Offset, pieceSize, title);
+    }
+
+    private static TorrentFile? PickVideoFile(IReadOnlyList<TorrentFile> files, int? season, int? episode)
+    {
+        var videos = files.Where(f => VideoExtensions.Contains(Path.GetExtension(f.Name), StringComparer.OrdinalIgnoreCase)).ToList();
+        if (season != null && episode != null && videos.Count > 1)
+        {
+            var pattern = new Regex(string.Create(CultureInfo.InvariantCulture, $@"S0*{season}E0*{episode}(?!\d)"), RegexOptions.IgnoreCase);
+            var match = videos.Where(f => pattern.IsMatch(f.Name)).OrderByDescending(f => f.Size).FirstOrDefault();
+            if (match != null)
+            {
+                return match;
+            }
+        }
+
+        return videos.OrderByDescending(f => f.Size).FirstOrDefault();
+    }
+
+    private static string MapPath(string path)
+    {
+        var map = Config?.QbittorrentPathMap ?? string.Empty;
+        var eq = map.IndexOf('=', StringComparison.Ordinal);
+        if (eq <= 0)
+        {
+            return path;
+        }
+
+        var from = map[..eq].TrimEnd('/');
+        var to = map[(eq + 1)..].TrimEnd('/');
+        return path.StartsWith(from + "/", StringComparison.Ordinal) ? to + path[from.Length..] : path;
+    }
+
+    private static ArrClient CreateArr(bool sonarr)
+    {
+        var c = Config ?? throw new InvalidOperationException("Jellio is not configured");
+        return sonarr ? new ArrClient(c.SonarrUrl, c.SonarrApiKey, true) : new ArrClient(c.RadarrUrl, c.RadarrApiKey, false);
+    }
+
+    private QbittorrentClient GetQbit()
+    {
+        var c = Config ?? throw new InvalidOperationException("Jellio is not configured");
+        var key = $"{c.QbittorrentUrl}|{c.QbittorrentUsername}|{c.QbittorrentPassword}";
+        if (_qbit == null || _qbitKey != key)
+        {
+            _qbit = new QbittorrentClient(c.QbittorrentUrl, c.QbittorrentUsername, c.QbittorrentPassword);
+            _qbitKey = key;
+        }
+
+        return _qbit;
+    }
+}

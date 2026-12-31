@@ -1,3 +1,4 @@
+using Jellyfin.Plugin.Jellio.Arr;
 using Jellyfin.Plugin.Jellio.Playback;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
@@ -12,6 +13,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
         serviceCollection.AddSingleton<PlaybackTracker>();
+        serviceCollection.AddSingleton<ArrStreamManager>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<PlaybackTracker>());
     }
 }

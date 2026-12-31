@@ -8,6 +8,7 @@ using System.Net.Mime;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
+using Jellyfin.Plugin.Jellio.Arr;
 using Jellyfin.Plugin.Jellio.Helpers;
 using Jellyfin.Plugin.Jellio.Models;
 using MediaBrowser.Controller.Dto;
@@ -31,15 +32,18 @@ public class AddonController : ControllerBase
     private readonly IUserViewManager _userViewManager;
     private readonly IDtoService _dtoService;
     private readonly ILibraryManager _libraryManager;
+    private readonly ArrStreamManager _arrStreams;
     private static readonly HttpClient _httpClient = new();
 
     public AddonController(
         IUserManager userManager,
         IUserViewManager userViewManager,
         IDtoService dtoService,
-        ILibraryManager libraryManager
+        ILibraryManager libraryManager,
+        ArrStreamManager arrStreams
     )
     {
+        _arrStreams = arrStreams;
         _userManager = userManager;
         _userViewManager = userViewManager;
         _dtoService = dtoService;
@@ -444,23 +448,7 @@ public class AddonController : ControllerBase
 
         if (items.Count == 0)
         {
-            // No local stream found; provide a Jellyseerr request stream if configured
-            if (config.JellyseerrEnabled && !string.IsNullOrWhiteSpace(config.JellyseerrUrl))
-            {
-                var title = await GetTitleFromCinemeta(imdbId, "movie");
-                if (!string.IsNullOrWhiteSpace(title))
-                {
-                    var baseUrl = GetBaseUrl(config.PublicBaseUrl);
-                    var requestUrl = $"{baseUrl}/jellio/{Request.RouteValues["config"]}/jellyseerr?type=movie&imdbId=tt{imdbId}&title={Uri.EscapeDataString(title)}";
-                    var streams = new[]
-                    {
-                        new { url = requestUrl, name = "📥 Request via Jellyseerr", description = "Click to send request to Jellyseerr" }
-                    };
-                    return Ok(new { streams });
-                }
-            }
-
-            return Ok(new { streams = Array.Empty<object>() });
+            return Ok(new { streams = await BuildMissingStreamsAsync(config, false, imdbId, 0, 0) });
         }
 
         return GetStreamsResult(userId, items, config.AuthToken);
@@ -495,23 +483,7 @@ public class AddonController : ControllerBase
         if (seriesItems.Count == 0)
         {
             LogBuffer.AddLog($"[Stream] Series not found for IMDB tt{imdbId}", LogLevel.Warning);
-            // Series not found - show Jellyseerr option if enabled
-            if (config.JellyseerrEnabled && !string.IsNullOrWhiteSpace(config.JellyseerrUrl))
-            {
-                var title = await GetTitleFromCinemeta(imdbId, "tv");
-                if (!string.IsNullOrWhiteSpace(title))
-                {
-                    var baseUrl = GetBaseUrl(config.PublicBaseUrl);
-                    var requestUrl = $"{baseUrl}/jellio/{Request.RouteValues["config"]}/jellyseerr?type=tv&imdbId=tt{imdbId}&title={Uri.EscapeDataString(title)}&season={seasonNum}&episode={episodeNum}";
-                    var streams = new[]
-                    {
-                        new { url = requestUrl, name = "📥 Request via Jellyseerr", description = "Click to send request to Jellyseerr" }
-                    };
-                    return Ok(new { streams });
-                }
-            }
-
-            return Ok(new { streams = Array.Empty<object>() });
+            return Ok(new { streams = await BuildMissingStreamsAsync(config, true, imdbId, seasonNum, episodeNum) });
         }
 
         var seriesIds = seriesItems.Select(s => s.Id).ToArray();
@@ -530,26 +502,57 @@ public class AddonController : ControllerBase
         if (episodeItems.Count == 0)
         {
             LogBuffer.AddLog($"[Stream] Episode not found: Season {seasonNum}, Episode {episodeNum}", LogLevel.Warning);
-            // Episode not found - show Jellyseerr option if enabled
-            if (config.JellyseerrEnabled && !string.IsNullOrWhiteSpace(config.JellyseerrUrl))
-            {
-                var title = await GetTitleFromCinemeta(imdbId, "tv");
-                if (!string.IsNullOrWhiteSpace(title))
-                {
-                    var baseUrl = GetBaseUrl(config.PublicBaseUrl);
-                    var requestUrl = $"{baseUrl}/jellio/{Request.RouteValues["config"]}/jellyseerr?type=tv&imdbId=tt{imdbId}&title={Uri.EscapeDataString(title)}&season={seasonNum}&episode={episodeNum}";
-                    var streams = new[]
-                    {
-                        new { url = requestUrl, name = "📥 Request via Jellyseerr", description = "Click to send request to Jellyseerr" }
-                    };
-                    return Ok(new { streams });
-                }
-            }
-
-            return Ok(new { streams = Array.Empty<object>() });
+            return Ok(new { streams = await BuildMissingStreamsAsync(config, true, imdbId, seasonNum, episodeNum) });
         }
 
         LogBuffer.AddLog($"[Stream] Returning streams for {episodeItems.Count} episode(s)", LogLevel.Info);
         return GetStreamsResult(userId, episodeItems, config.AuthToken);
+    }
+
+    private async Task<List<object>> BuildMissingStreamsAsync(ConfigModel config, bool series, string imdbId, int season, int episode)
+    {
+        var streams = new List<object>();
+        var baseUrl = GetBaseUrl(config.PublicBaseUrl);
+        var configSegment = Request.RouteValues["config"];
+
+        if (ArrStreamManager.IsEnabled(series))
+        {
+            try
+            {
+                var profiles = await _arrStreams.GetOfferedProfilesAsync(series, HttpContext.RequestAborted).ConfigureAwait(false);
+                var arrName = series ? "Sonarr" : "Radarr";
+                foreach (var profile in profiles)
+                {
+                    var path = series
+                        ? string.Create(CultureInfo.InvariantCulture, $"series/tt{imdbId}/{season}/{episode}/{profile.Id}")
+                        : string.Create(CultureInfo.InvariantCulture, $"movie/tt{imdbId}/{profile.Id}");
+                    streams.Add(new StreamDto
+                    {
+                        Url = $"{baseUrl}/jellio/{configSegment}/arr/{path}/video.mkv",
+                        Name = $"{arrName}\n{profile.Name}",
+                        Description = $"{arrName} · {profile.Name}\nPlay while downloading (first start can take a minute)",
+                        BehaviorHints = new StreamBehaviorHints { NotWebReady = true },
+                    });
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
+            {
+                LogBuffer.AddLog($"[Arr] Could not list profiles: {ex.Message}", LogLevel.Warning);
+            }
+        }
+
+        if (config.JellyseerrEnabled && !string.IsNullOrWhiteSpace(config.JellyseerrUrl))
+        {
+            var title = await GetTitleFromCinemeta(imdbId, series ? "tv" : "movie");
+            if (!string.IsNullOrWhiteSpace(title))
+            {
+                var requestUrl = series
+                    ? $"{baseUrl}/jellio/{configSegment}/jellyseerr?type=tv&imdbId=tt{imdbId}&title={Uri.EscapeDataString(title)}&season={season}&episode={episode}"
+                    : $"{baseUrl}/jellio/{configSegment}/jellyseerr?type=movie&imdbId=tt{imdbId}&title={Uri.EscapeDataString(title)}";
+                streams.Add(new { url = requestUrl, name = "📥 Request via Jellyseerr", description = "Click to send request to Jellyseerr" });
+            }
+        }
+
+        return streams;
     }
 }
