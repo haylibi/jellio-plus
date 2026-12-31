@@ -8,6 +8,14 @@
         "category": "General",
         "versions": [
             {
+                "version": "1.7.0.0",
+                "changelog": "For movies and episodes that are not in the library, the stream list offers one entry per Radarr/Sonarr quality profile. Picking one grabs the best seeded release for that profile, switches the torrent to sequential download in qBittorrent and streams the file while it downloads; Radarr/Sonarr import it when done.\n\nConfigure in the plugin configuration XML: ArrStreamingEnabled, RadarrUrl/RadarrApiKey, SonarrUrl/SonarrApiKey, QbittorrentUrl/QbittorrentUsername/QbittorrentPassword, optional QbittorrentPathMap and ArrProfiles. Requires Jellyfin 12.x.",
+                "targetAbi": "12.0.0.0",
+                "sourceUrl": "https://github.com/haylibi/jellio-plus/releases/download/v1.7.0/jellio_1.7.0.0.zip",
+                "checksum": "842719e78ea59eaa2d629a8e6ffe7b8d",
+                "timestamp": "2026-12-31T11:52:22Z"
+            },
+            {
                 "version": "1.6.0.0",
                 "changelog": "Original-file streams now go through Jellio, which reports playback (start, progress, stop) to Jellyfin as the addon's user. Resume points, Continue Watching and played state update, and plugins listening to playback events (e.g. Trakt) see Stremio plays. The position is estimated from how far the player has read into the file, so it is approximate (to within roughly half a minute) rather than exact. Requires Jellyfin 12.x.",
                 "targetAbi": "12.0.0.0",
