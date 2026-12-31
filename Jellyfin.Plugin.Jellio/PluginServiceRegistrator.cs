@@ -14,6 +14,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
     {
         serviceCollection.AddSingleton<PlaybackTracker>();
         serviceCollection.AddSingleton<ArrStreamManager>();
+        serviceCollection.AddSingleton<PendingProgress>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<PlaybackTracker>());
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<PendingProgress>());
     }
 }

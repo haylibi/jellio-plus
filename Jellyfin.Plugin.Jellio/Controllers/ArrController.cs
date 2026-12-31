@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.Jellio.Arr;
 using Jellyfin.Plugin.Jellio.Helpers;
 using Jellyfin.Plugin.Jellio.Models;
+using Jellyfin.Plugin.Jellio.Playback;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.StaticFiles;
@@ -22,14 +23,17 @@ public class ArrController : ControllerBase
     private static readonly FileExtensionContentTypeProvider ContentTypes = new();
 
     private readonly ArrStreamManager _manager;
+    private readonly PendingProgress _pending;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ArrController"/> class.
     /// </summary>
     /// <param name="manager">Arr stream manager.</param>
-    public ArrController(ArrStreamManager manager)
+    /// <param name="pending">Pending progress store.</param>
+    public ArrController(ArrStreamManager manager, PendingProgress pending)
     {
         _manager = manager;
+        _pending = pending;
     }
 
     /// <summary>Streams a movie grabbed through Radarr.</summary>
@@ -83,6 +87,13 @@ public class ArrController : ControllerBase
             contentType = Path.GetExtension(download.Path).Equals(".mkv", StringComparison.OrdinalIgnoreCase) ? "video/x-matroska" : "application/octet-stream";
         }
 
-        return File(new GrowingFileStream(_manager, download), contentType, enableRangeProcessing: true);
+        Stream body = new GrowingFileStream(_manager, download);
+        if (HttpMethods.IsGet(Request.Method) && HttpContext.Items["JellioUserId"] is Guid userId)
+        {
+            var imdb = "tt" + imdbId;
+            body = new PendingTrackingStream(body, f => _pending.Report(userId, imdb, sonarr, season, episode, download.Title, f));
+        }
+
+        return File(body, contentType, enableRangeProcessing: true);
     }
 }
