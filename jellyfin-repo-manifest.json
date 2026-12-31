@@ -8,6 +8,14 @@
         "category": "General",
         "versions": [
             {
+                "version": "1.5.1.0",
+                "changelog": "Streams now point at the original file (static=true), which Jellyfin serves with a length and byte ranges. Before, Stremio got a live-converted stream with no length and stayed on the poster with the timer running.\n\nA second \"Audio converted\" stream (AAC stereo) is added only when the main audio track is DTS or TrueHD.\n\nAlso: Stremio behaviorHints (filename, size, notWebReady), the ApiKey parameter Jellyfin 12 accepts, and no access token in the plugin log.",
+                "targetAbi": "12.0.0.0",
+                "sourceUrl": "https://github.com/haylibi/jellio-plus/releases/download/v1.5.1/jellio_1.5.1.0.zip",
+                "checksum": "1a31bea52e9ac237b8f82d75fd27c2b5",
+                "timestamp": "2026-12-31T09:27:22Z"
+            },
+            {
                 "version": "1.5.0.0",
                 "changelog": "Build against Jellyfin 12 (net10.0, targetAbi 12.0.0.0).\n\nJellyfin 12 changed the signature of IDtoService.GetBaseItemDtos, so the 10.11 build threw MissingMethodException whenever Stremio asked for a stream of an item in the library. Only the \"Request via Jellyseerr\" entry showed up.\n\nTested on Jellyfin 12.4.0: manifest, catalogs, meta, movie and episode streams, Jellyseerr fallback, and playback. For Jellyfin 10.11 use v1.4.0.",
                 "targetAbi": "12.0.0.0",
