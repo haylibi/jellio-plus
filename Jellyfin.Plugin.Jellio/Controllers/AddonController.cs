@@ -515,48 +515,61 @@ public class AddonController : ControllerBase
         var baseUrl = GetBaseUrl(config.PublicBaseUrl);
         var configSegment = Request.RouteValues["config"];
 
-        if (ArrStreamManager.IsEnabled(series))
+        if (!ArrStreamManager.IsEnabled(series))
         {
-            try
-            {
-                var arrName = series ? "Sonarr" : "Radarr";
-                var existing = await _arrStreams.FindExistingDownloadAsync(series, $"tt{imdbId}", season, episode, HttpContext.RequestAborted).ConfigureAwait(false);
-                if (existing != null)
-                {
-                    var queuePath = series
-                        ? string.Create(CultureInfo.InvariantCulture, $"series/tt{imdbId}/{season}/{episode}/{ArrStreamManager.QueueOnlyProfileId}")
-                        : string.Create(CultureInfo.InvariantCulture, $"movie/tt{imdbId}/{ArrStreamManager.QueueOnlyProfileId}");
-                    streams.Add(new StreamDto
-                    {
-                        Url = $"{baseUrl}/jellio/{configSegment}/arr/{queuePath}/video.mkv",
-                        Name = $"{arrName}\n▶ Downloading {existing.Percent}%",
-                        Description = $"{existing.Title}\nAlready downloading ({existing.Percent}%) · stream while it downloads",
-                        BehaviorHints = new StreamBehaviorHints { NotWebReady = true },
-                    });
-                    return streams;
-                }
+            await AddJellyseerrStreamAsync(streams, config, series, imdbId, season, episode, baseUrl, configSegment).ConfigureAwait(false);
+            return streams;
+        }
 
-                var profiles = await _arrStreams.GetOfferedProfilesAsync(series, HttpContext.RequestAborted).ConfigureAwait(false);
-                foreach (var profile in profiles)
-                {
-                    var path = series
-                        ? string.Create(CultureInfo.InvariantCulture, $"series/tt{imdbId}/{season}/{episode}/{profile.Id}")
-                        : string.Create(CultureInfo.InvariantCulture, $"movie/tt{imdbId}/{profile.Id}");
-                    streams.Add(new StreamDto
-                    {
-                        Url = $"{baseUrl}/jellio/{configSegment}/arr/{path}/video.mkv",
-                        Name = $"{arrName}\n{profile.Name}",
-                        Description = $"{arrName} · {profile.Name}\nPlay while downloading (first start can take a minute)",
-                        BehaviorHints = new StreamBehaviorHints { NotWebReady = true },
-                    });
-                }
-            }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
+        try
+        {
+            var arrName = series ? "Sonarr" : "Radarr";
+            var existing = await _arrStreams.FindExistingDownloadAsync(series, $"tt{imdbId}", season, episode, HttpContext.RequestAborted).ConfigureAwait(false);
+            if (existing != null)
             {
-                LogBuffer.AddLog($"[Arr] Could not list profiles: {ex.Message}", LogLevel.Warning);
+                var queuePath = series
+                    ? string.Create(CultureInfo.InvariantCulture, $"series/tt{imdbId}/{season}/{episode}/{ArrStreamManager.QueueOnlyProfileId}")
+                    : string.Create(CultureInfo.InvariantCulture, $"movie/tt{imdbId}/{ArrStreamManager.QueueOnlyProfileId}");
+                streams.Add(new StreamDto
+                {
+                    Url = $"{baseUrl}/jellio/{configSegment}/arr/{queuePath}/video.mkv",
+                    Name = $"{arrName}\n▶ Downloading {existing.Percent}%",
+                    Description = $"{existing.Title}\nAlready downloading ({existing.Percent}%) · stream while it downloads",
+                    BehaviorHints = new StreamBehaviorHints { NotWebReady = true },
+                });
+                return streams;
+            }
+
+            await AddJellyseerrStreamAsync(streams, config, series, imdbId, season, episode, baseUrl, configSegment).ConfigureAwait(false);
+            var profiles = await _arrStreams.GetOfferedProfilesAsync(series, HttpContext.RequestAborted).ConfigureAwait(false);
+            foreach (var profile in profiles)
+            {
+                var path = series
+                    ? string.Create(CultureInfo.InvariantCulture, $"series/tt{imdbId}/{season}/{episode}/{profile.Id}")
+                    : string.Create(CultureInfo.InvariantCulture, $"movie/tt{imdbId}/{profile.Id}");
+                streams.Add(new StreamDto
+                {
+                    Url = $"{baseUrl}/jellio/{configSegment}/arr/{path}/video.mkv",
+                    Name = $"{arrName}\n{profile.Name}",
+                    Description = $"{arrName} · {profile.Name}\nPlay while downloading (first start can take a minute)",
+                    BehaviorHints = new StreamBehaviorHints { NotWebReady = true },
+                });
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
+        {
+            LogBuffer.AddLog($"[Arr] Could not list profiles: {ex.Message}", LogLevel.Warning);
+            if (streams.Count == 0)
+            {
+                await AddJellyseerrStreamAsync(streams, config, series, imdbId, season, episode, baseUrl, configSegment).ConfigureAwait(false);
             }
         }
 
+        return streams;
+    }
+
+    private async Task AddJellyseerrStreamAsync(List<object> streams, ConfigModel config, bool series, string imdbId, int season, int episode, string baseUrl, object? configSegment)
+    {
         if (config.JellyseerrEnabled && !string.IsNullOrWhiteSpace(config.JellyseerrUrl))
         {
             var title = await GetTitleFromCinemeta(imdbId, series ? "tv" : "movie");
@@ -568,7 +581,5 @@ public class AddonController : ControllerBase
                 streams.Add(new { url = requestUrl, name = "📥 Request via Jellyseerr", description = "Click to send request to Jellyseerr" });
             }
         }
-
-        return streams;
     }
 }
