@@ -8,6 +8,14 @@
         "category": "General",
         "versions": [
             {
+                "version": "1.10.0.0",
+                "changelog": "Settings page section for play-while-downloading: Radarr/Sonarr/qBittorrent connection with a connection test, root folder dropdowns for movies, series and anime, and the quality profiles offered in Stremio. Series added by Jellio are detected as anime (Anime genre or Japanese) and go to the anime folder with Sonarr's anime series type. Secrets are never sent back to the browser; these settings and save-config are now administrator-only.",
+                "targetAbi": "12.0.0.0",
+                "sourceUrl": "https://github.com/haylibi/jellio-plus/releases/download/v1.10.0/jellio_1.10.0.0.zip",
+                "checksum": "3133f08f626aaa29616a6ccd4bb0ae87",
+                "timestamp": "2026-12-31T16:41:10Z"
+            },
+            {
                 "version": "1.9.0.0",
                 "changelog": "Stremio pages from Anime Kitsu (kitsu/mal/anilist/anidb ids) and the TMDB addon now get Jellio streams. Anime ids are mapped to TVDB/TMDB/IMDb with the Fribb anime-lists mapping (cached, refreshed weekly); missing episodes get Jellyseerr/Sonarr entries when the season is known. Reinstall the addon in Stremio to pick up the new id prefixes.",
                 "targetAbi": "12.0.0.0",
