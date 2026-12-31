@@ -8,6 +8,14 @@
         "category": "General",
         "versions": [
             {
+                "version": "1.7.1.0",
+                "changelog": "Stream titles that are already downloading (e.g. requested via Jellyseerr) with a single \"\u25b6 Downloading N%\" entry. Jellyseerr request is listed first, before the Radarr/Sonarr profile entries.",
+                "targetAbi": "12.0.0.0",
+                "sourceUrl": "https://github.com/haylibi/jellio-plus/releases/download/v1.7.1/jellio_1.7.1.0.zip",
+                "checksum": "519990e75c1c209de923c747d4818d91",
+                "timestamp": "2026-12-31T12:13:15Z"
+            },
+            {
                 "version": "1.7.0.0",
                 "changelog": "For movies and episodes that are not in the library, the stream list offers one entry per Radarr/Sonarr quality profile. Picking one grabs the best seeded release for that profile, switches the torrent to sequential download in qBittorrent and streams the file while it downloads; Radarr/Sonarr import it when done.\n\nConfigure in the plugin configuration XML: ArrStreamingEnabled, RadarrUrl/RadarrApiKey, SonarrUrl/SonarrApiKey, QbittorrentUrl/QbittorrentUsername/QbittorrentPassword, optional QbittorrentPathMap and ArrProfiles. Requires Jellyfin 12.x.",
                 "targetAbi": "12.0.0.0",
