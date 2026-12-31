@@ -132,6 +132,9 @@ internal sealed class QbittorrentClient
         }
     }
 
+    /// <summary>Logs in, throwing when the URL or credentials are wrong.</summary>
+    public Task TestLoginAsync(CancellationToken ct) => EnsureLoginAsync(ct, true);
+
     private async Task EnsureLoginAsync(CancellationToken ct, bool force = false)
     {
         if (_loggedIn && !force)

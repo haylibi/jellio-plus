@@ -4,7 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { encode } from 'js-base64';
 import { Clipboard, Globe, Monitor, Save } from 'lucide-react';
 import { useForm } from 'react-hook-form';
-import { LibrariesField, ServerNameField, JellyseerrFieldset } from '@/components/configForm/fields';
+import { LibrariesField, ServerNameField, JellyseerrFieldset, ArrStreamingFieldset } from '@/components/configForm/fields';
 import { formSchema } from '@/components/configForm/formSchema.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { LogsViewer } from '@/components/logsViewer';
@@ -130,6 +130,7 @@ const ConfigForm: FC<Props> = ({ serverInfo }) => {
           libraries={serverInfo.libraries}
         />
         <JellyseerrFieldset form={form} />
+        <ArrStreamingFieldset accessToken={serverInfo.accessToken} />
         <div className="p-3">
           <LogsViewer accessToken={serverInfo.accessToken} />
         </div>

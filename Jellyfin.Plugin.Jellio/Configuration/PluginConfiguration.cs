@@ -41,4 +41,13 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets the quality profile names offered as streams; empty offers all.</summary>
     public List<string> ArrProfiles { get; set; } = new();
+
+    /// <summary>Gets or sets the Radarr root folder for movies Jellio adds; empty picks a folder containing "movie".</summary>
+    public string RadarrRootFolder { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the Sonarr root folder for regular series Jellio adds; empty picks a folder containing "series".</summary>
+    public string SonarrRootFolder { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the Sonarr root folder for anime Jellio adds; empty picks a folder containing "anime".</summary>
+    public string SonarrAnimeRootFolder { get; set; } = string.Empty;
 }

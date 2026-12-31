@@ -162,3 +162,73 @@ export const clearLogs = async (token?: string): Promise<void> => {
   }
 };
 
+
+const authHeaders = (token?: string): Record<string, string> => {
+  const headers: Record<string, string> = {};
+  if (token) {
+    const deviceId = getOrCreateDeviceId();
+    headers['Authorization'] = `MediaBrowser Token="${token}"`;
+    headers['X-Emby-Token'] = token;
+    headers['X-Emby-Authorization'] = `MediaBrowser Client="Jellio", Device="Web", DeviceId="${deviceId}", Version="0.0.0", Token="${token}"`;
+  }
+  return headers;
+};
+
+export interface ArrSettings {
+  enabled: boolean;
+  radarrUrl: string;
+  hasRadarrApiKey: boolean;
+  radarrRootFolder: string;
+  sonarrUrl: string;
+  hasSonarrApiKey: boolean;
+  sonarrRootFolder: string;
+  sonarrAnimeRootFolder: string;
+  qbittorrentUrl: string;
+  qbittorrentUsername: string;
+  hasQbittorrentPassword: boolean;
+  qbittorrentPathMap: string;
+  profiles: string[];
+}
+
+export interface ArrSettingsUpdate {
+  enabled: boolean;
+  radarrUrl: string;
+  radarrApiKey: string;
+  radarrRootFolder: string;
+  sonarrUrl: string;
+  sonarrApiKey: string;
+  sonarrRootFolder: string;
+  sonarrAnimeRootFolder: string;
+  qbittorrentUrl: string;
+  qbittorrentUsername: string;
+  qbittorrentPassword: string;
+  qbittorrentPathMap: string;
+  profiles: string[];
+}
+
+export interface ArrServiceTest {
+  ok: boolean;
+  error?: string | null;
+  rootFolders?: string[];
+  profiles?: string[];
+}
+
+export interface ArrTestResult {
+  radarr: ArrServiceTest;
+  sonarr: ArrServiceTest;
+  qbittorrent: ArrServiceTest;
+}
+
+export const getArrSettings = async (token?: string): Promise<ArrSettings> => {
+  const response = await axios.get(`${getBaseUrl()}/arr-settings`, { headers: authHeaders(token), withCredentials: true });
+  return response.data;
+};
+
+export const saveArrSettings = async (settings: ArrSettingsUpdate, token?: string): Promise<void> => {
+  await axios.post(`${getBaseUrl()}/arr-settings`, settings, { headers: authHeaders(token), withCredentials: true });
+};
+
+export const testArrSettings = async (settings: ArrSettingsUpdate, token?: string): Promise<ArrTestResult> => {
+  const response = await axios.post(`${getBaseUrl()}/arr-settings/test`, settings, { headers: authHeaders(token), withCredentials: true });
+  return response.data;
+};

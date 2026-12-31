@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.Jellio.Helpers;
 
 namespace Jellyfin.Plugin.Jellio.Arr;
 
@@ -112,7 +113,7 @@ internal sealed class ArrClient
         var movie = await GetAsync($"movie/lookup/imdb?imdbId={imdbId}", ct).ConfigureAwait(false) as JsonObject
             ?? throw new InvalidOperationException($"Radarr could not find {imdbId}");
         movie["qualityProfileId"] = profileId;
-        movie["rootFolderPath"] = await PickRootFolderAsync("movie", ct).ConfigureAwait(false);
+        movie["rootFolderPath"] = await PickRootFolderAsync("movie", Plugin.Instance?.Configuration.RadarrRootFolder, ct).ConfigureAwait(false);
         movie["monitored"] = true;
         movie["minimumAvailability"] = "released";
         movie["addOptions"] = new JsonObject { ["searchForMovie"] = false };
@@ -130,7 +131,14 @@ internal sealed class ArrClient
             var lookup = await GetAsync($"series/lookup?term={Uri.EscapeDataString("imdb:" + imdbId)}", ct).ConfigureAwait(false) as JsonArray;
             var found = lookup?.FirstOrDefault() as JsonObject ?? throw new InvalidOperationException($"Sonarr could not find {imdbId}");
             found["qualityProfileId"] = profileId;
-            found["rootFolderPath"] = await PickRootFolderAsync("series", ct).ConfigureAwait(false);
+            var anime = IsAnime(found);
+            var config = Plugin.Instance?.Configuration;
+            found["rootFolderPath"] = await PickRootFolderAsync(anime ? "anime" : "series", anime ? config?.SonarrAnimeRootFolder : config?.SonarrRootFolder, ct).ConfigureAwait(false);
+            if (anime)
+            {
+                found["seriesType"] = "anime";
+            }
+
             found["monitored"] = true;
             found["seasonFolder"] = true;
             found["addOptions"] = new JsonObject
@@ -229,12 +237,36 @@ internal sealed class ArrClient
             e["seasonNumber"]?.GetValue<int>() == season && e["episodeNumber"]?.GetValue<int>() == episode))?["id"]?.GetValue<int>();
     }
 
-    private async Task<string> PickRootFolderAsync(string kind, CancellationToken ct)
+    /// <summary>Returns the root folder paths configured in Radarr / Sonarr.</summary>
+    public async Task<IReadOnlyList<string>> GetRootFoldersAsync(CancellationToken ct) =>
+        (await GetAsync("rootfolder", ct).ConfigureAwait(false) as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .Select(r => r["path"]!.GetValue<string>())
+            .ToList();
+
+    /// <summary>Treats a Sonarr series as anime when it carries the Anime genre or is originally Japanese.</summary>
+    private static bool IsAnime(JsonObject series) =>
+        (series["genres"] as JsonArray ?? []).Any(g => string.Equals(g?.GetValue<string>(), "Anime", StringComparison.OrdinalIgnoreCase))
+        || string.Equals((series["originalLanguage"] as JsonObject)?["name"]?.GetValue<string>(), "Japanese", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<string> PickRootFolderAsync(string kind, string? preferred, CancellationToken ct)
     {
         var roots = (await GetAsync("rootfolder", ct).ConfigureAwait(false) as JsonArray ?? [])
             .OfType<JsonObject>()
             .Select(r => r["path"]!.GetValue<string>())
             .ToList();
+        var wanted = preferred?.Trim().TrimEnd('/');
+        if (!string.IsNullOrEmpty(wanted))
+        {
+            var match = roots.FirstOrDefault(r => string.Equals(r.TrimEnd('/'), wanted, StringComparison.OrdinalIgnoreCase));
+            if (match != null)
+            {
+                return match;
+            }
+
+            LogBuffer.AddLog($"[Arr] {Name} has no root folder {wanted}, picking one automatically", LogLevel.Warning);
+        }
+
         return roots.FirstOrDefault(r => r.Contains(kind, StringComparison.OrdinalIgnoreCase))
             ?? roots.FirstOrDefault(r => r.Contains("media", StringComparison.OrdinalIgnoreCase))
             ?? roots.FirstOrDefault()

@@ -3,6 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net.Mime;
 using System.Reflection;
+using System.Threading.Tasks;
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.Plugin.Jellio.Arr;
 using Jellyfin.Plugin.Jellio.Helpers;
 using Jellyfin.Plugin.Jellio.Models;
 using MediaBrowser.Controller;
@@ -153,7 +157,8 @@ public class WebController : ControllerBase
             jellyseerrUrl = config.JellyseerrUrl,
             jellyseerrApiKey = config.JellyseerrApiKey,
             publicBaseUrl = config.PublicBaseUrl,
-            selectedLibraries = config.SelectedLibraries?.Select(g => g.ToString("N")).ToArray() ?? Array.Empty<string>()
+            selectedLibraries = config.SelectedLibraries?.Select(g => g.ToString("N")).ToArray() ?? Array.Empty<string>(),
+            isAdmin = IsAdmin(userId.Value),
         });
     }
 
@@ -176,6 +181,11 @@ public class WebController : ControllerBase
         if (userId == null || userId == Guid.Empty)
         {
             return Unauthorized();
+        }
+
+        if (!IsAdmin(userId.Value))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Only Jellyfin administrators can change Jellio settings." });
         }
 
         if (Plugin.Instance == null)
@@ -287,6 +297,191 @@ public class WebController : ControllerBase
 
         return null;
     }
+
+    /// <summary>Returns the "play while downloading" settings (administrators only, secrets omitted).</summary>
+    /// <returns>The settings.</returns>
+    [HttpGet("arr-settings")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public IActionResult GetArrSettings()
+    {
+        var userId = GetRequestUserId();
+        if (userId == null)
+        {
+            return Unauthorized();
+        }
+
+        if (!IsAdmin(userId.Value))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var c = Plugin.Instance?.Configuration;
+        if (c == null)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError);
+        }
+
+        return Ok(new
+        {
+            enabled = c.ArrStreamingEnabled,
+            radarrUrl = c.RadarrUrl,
+            hasRadarrApiKey = !string.IsNullOrEmpty(c.RadarrApiKey),
+            radarrRootFolder = c.RadarrRootFolder,
+            sonarrUrl = c.SonarrUrl,
+            hasSonarrApiKey = !string.IsNullOrEmpty(c.SonarrApiKey),
+            sonarrRootFolder = c.SonarrRootFolder,
+            sonarrAnimeRootFolder = c.SonarrAnimeRootFolder,
+            qbittorrentUrl = c.QbittorrentUrl,
+            qbittorrentUsername = c.QbittorrentUsername,
+            hasQbittorrentPassword = !string.IsNullOrEmpty(c.QbittorrentPassword),
+            qbittorrentPathMap = c.QbittorrentPathMap,
+            profiles = c.ArrProfiles ?? new List<string>(),
+        });
+    }
+
+    /// <summary>Saves the "play while downloading" settings (administrators only).</summary>
+    /// <param name="request">The settings; empty secrets keep the saved values.</param>
+    /// <returns>Success.</returns>
+    [HttpPost("arr-settings")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public IActionResult SaveArrSettings([FromBody] ArrSettingsRequest request)
+    {
+        var userId = GetRequestUserId();
+        if (userId == null)
+        {
+            return Unauthorized();
+        }
+
+        if (!IsAdmin(userId.Value))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (Plugin.Instance == null)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError);
+        }
+
+        var c = Plugin.Instance.Configuration;
+        c.ArrStreamingEnabled = request.Enabled;
+        c.RadarrUrl = Trim(request.RadarrUrl);
+        c.RadarrRootFolder = Trim(request.RadarrRootFolder);
+        c.SonarrUrl = Trim(request.SonarrUrl);
+        c.SonarrRootFolder = Trim(request.SonarrRootFolder);
+        c.SonarrAnimeRootFolder = Trim(request.SonarrAnimeRootFolder);
+        c.QbittorrentUrl = Trim(request.QbittorrentUrl);
+        c.QbittorrentUsername = request.QbittorrentUsername?.Trim() ?? string.Empty;
+        c.QbittorrentPathMap = request.QbittorrentPathMap?.Trim() ?? string.Empty;
+        c.ArrProfiles = request.Profiles?.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct().ToList() ?? new List<string>();
+        if (!string.IsNullOrWhiteSpace(request.RadarrApiKey))
+        {
+            c.RadarrApiKey = request.RadarrApiKey.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.SonarrApiKey))
+        {
+            c.SonarrApiKey = request.SonarrApiKey.Trim();
+        }
+
+        if (!string.IsNullOrEmpty(request.QbittorrentPassword))
+        {
+            c.QbittorrentPassword = request.QbittorrentPassword;
+        }
+
+        Plugin.Instance.SaveConfiguration();
+        LogBuffer.AddLog("[Arr] Settings saved from the settings page", LogLevel.Info);
+        return Ok(new { success = true });
+    }
+
+    /// <summary>
+    /// Tests the Radarr, Sonarr and qBittorrent connections and lists their root folders and quality
+    /// profiles (administrators only). Empty secrets fall back to the saved values.
+    /// </summary>
+    /// <param name="request">The settings to test.</param>
+    /// <returns>Per-service results.</returns>
+    [HttpPost("arr-settings/test")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<IActionResult> TestArrSettings([FromBody] ArrSettingsRequest request)
+    {
+        var userId = GetRequestUserId();
+        if (userId == null)
+        {
+            return Unauthorized();
+        }
+
+        if (!IsAdmin(userId.Value))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var c = Plugin.Instance?.Configuration;
+        var ct = HttpContext.RequestAborted;
+
+        async Task<object> TestArr(string? url, string? key, string savedKey, bool sonarr)
+        {
+            var apiKey = string.IsNullOrWhiteSpace(key) ? savedKey : key.Trim();
+            if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(apiKey))
+            {
+                return new { ok = false, error = "URL and API key are required", rootFolders = Array.Empty<string>(), profiles = Array.Empty<string>() };
+            }
+
+            try
+            {
+                var client = new ArrClient(Trim(url), apiKey, sonarr);
+                var roots = await client.GetRootFoldersAsync(ct).ConfigureAwait(false);
+                var profiles = await client.GetProfilesAsync(ct).ConfigureAwait(false);
+                return new { ok = true, error = (string?)null, rootFolders = roots, profiles = profiles.Select(p => p.Name).ToList() };
+            }
+            catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException or InvalidOperationException or UriFormatException or System.Text.Json.JsonException)
+            {
+                return new { ok = false, error = ex.Message, rootFolders = Array.Empty<string>(), profiles = Array.Empty<string>() };
+            }
+        }
+
+        var radarr = await TestArr(request.RadarrUrl, request.RadarrApiKey, c?.RadarrApiKey ?? string.Empty, false).ConfigureAwait(false);
+        var sonarr = await TestArr(request.SonarrUrl, request.SonarrApiKey, c?.SonarrApiKey ?? string.Empty, true).ConfigureAwait(false);
+
+        object qbit;
+        var password = string.IsNullOrEmpty(request.QbittorrentPassword) ? c?.QbittorrentPassword ?? string.Empty : request.QbittorrentPassword;
+        if (string.IsNullOrWhiteSpace(request.QbittorrentUrl))
+        {
+            qbit = new { ok = false, error = "URL is required" };
+        }
+        else
+        {
+            try
+            {
+                await new QbittorrentClient(Trim(request.QbittorrentUrl), request.QbittorrentUsername?.Trim() ?? string.Empty, password).TestLoginAsync(ct).ConfigureAwait(false);
+                qbit = new { ok = true, error = (string?)null };
+            }
+            catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException or UriFormatException)
+            {
+                qbit = new { ok = false, error = ex.Message };
+            }
+        }
+
+        return Ok(new { radarr, sonarr, qbittorrent = qbit });
+    }
+
+    private Guid? GetRequestUserId()
+    {
+        var userId = RequestHelpers.GetCurrentUserId(User);
+        if (userId == null)
+        {
+            var token = ExtractTokenFromHeaders(Request);
+            if (!string.IsNullOrEmpty(token))
+            {
+                userId = RequestHelpers.GetUserIdByAuthToken(token!, _deviceManager, _sessionManager);
+            }
+        }
+
+        return userId == null || userId == Guid.Empty ? null : userId;
+    }
+
+    private bool IsAdmin(Guid userId) =>
+        _userManager.GetUserById(userId)?.HasPermission(PermissionKind.IsAdministrator) == true;
+
+    private static string Trim(string? url) => url?.Trim().TrimEnd('/') ?? string.Empty;
 
     [HttpGet("logs")]
     [ProducesResponseType(StatusCodes.Status200OK)]
