@@ -8,6 +8,14 @@
         "category": "General",
         "versions": [
             {
+                "version": "1.8.0.0",
+                "changelog": "Pending progress: how far a Radarr/Sonarr stream was watched is remembered and, once the movie/episode is imported into Jellyfin, applied as its resume point or played state (>90%, play count +1). Entries persist across restarts and expire after 30 days.",
+                "targetAbi": "12.0.0.0",
+                "sourceUrl": "https://github.com/haylibi/jellio-plus/releases/download/v1.8.0/jellio_1.8.0.0.zip",
+                "checksum": "47090baad39744d3e3a516223a9c29aa",
+                "timestamp": "2026-12-31T15:14:01Z"
+            },
+            {
                 "version": "1.7.6.0",
                 "changelog": "Fix: the stall check restarted torrents while the needed piece was already downloading, throwing away progress. It now waits 60s after setup and only restarts when the needed piece has not started at all.",
                 "targetAbi": "12.0.0.0",
