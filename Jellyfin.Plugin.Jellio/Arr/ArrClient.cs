@@ -104,10 +104,9 @@ internal sealed class ArrClient
     /// <summary>Returns the Radarr movie id for an IMDb id, adding the movie (not searched) if needed.</summary>
     public async Task<int> EnsureMovieAsync(string imdbId, int profileId, CancellationToken ct)
     {
-        var existing = await GetAsync($"movie?imdbId={imdbId}", ct).ConfigureAwait(false) as JsonArray;
-        if (existing?.FirstOrDefault() is JsonObject found)
+        if (await FindMovieIdAsync(imdbId, ct).ConfigureAwait(false) is int id)
         {
-            return found["id"]!.GetValue<int>();
+            return id;
         }
 
         var movie = await GetAsync($"movie/lookup/imdb?imdbId={imdbId}", ct).ConfigureAwait(false) as JsonObject
@@ -210,8 +209,9 @@ internal sealed class ArrClient
     /// <summary>Returns the Radarr movie id for an IMDb id without adding anything.</summary>
     public async Task<int?> FindMovieIdAsync(string imdbId, CancellationToken ct)
     {
-        var existing = await GetAsync($"movie?imdbId={imdbId}", ct).ConfigureAwait(false) as JsonArray;
-        return (existing?.FirstOrDefault() as JsonObject)?["id"]?.GetValue<int>();
+        var all = await GetAsync("movie", ct).ConfigureAwait(false) as JsonArray ?? [];
+        return all.OfType<JsonObject>()
+            .FirstOrDefault(m => string.Equals(m["imdbId"]?.GetValue<string>(), imdbId, StringComparison.OrdinalIgnoreCase))?["id"]?.GetValue<int>();
     }
 
     /// <summary>Returns the Sonarr episode id for an IMDb series id and episode without adding anything.</summary>
